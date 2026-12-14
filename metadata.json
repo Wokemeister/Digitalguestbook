@@ -1,0 +1,6 @@
+{
+  "name": "Postscript",
+  "description": "An open, zero-login digital guestbook and social pinboard for X and the web. Leave notes, photos, and sketches, like favorites, and share any wall in one click.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
