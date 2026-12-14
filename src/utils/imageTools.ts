@@ -1,6 +1,14 @@
+import supabaseConfig from '../../supabase-config.json';
 import type {GuestEntry, Wall} from '../types.ts';
 
 export type SocialCardFormat = 'landscape' | 'square' | 'story';
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+};
 
 export function resolveAssetUrl(url: string): string {
   if (!url) return '';
@@ -29,13 +37,72 @@ function readFileAsDataUrl(file: Blob): Promise<string> {
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    if (src.startsWith('https://')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Could not decode image.'));
     img.src = src;
   });
 }
 
+function randomFilename(ext: string): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${Date.now()}-${hex}.${ext}`;
+}
+
 export async function uploadDataUrl(dataUrl: string): Promise<string> {
+  const match = /^data:(image\/(?:webp|png|jpeg|gif));base64,/.exec(dataUrl);
+  if (!match) {
+    throw new Error('Unsupported image format. Please use PNG, JPG, WebP, or GIF.');
+  }
+
+  const mimeType = match[1];
+  const ext = MIME_TO_EXT[mimeType] || 'webp';
+
+  if (supabaseConfig.url && supabaseConfig.publishableKey && supabaseConfig.bucket) {
+    const blobRes = await fetch(dataUrl);
+    const blob = await blobRes.blob();
+    if (blob.size === 0 || blob.size > 4_000_000) {
+      throw new Error('Image must be smaller than 4 MB.');
+    }
+
+    const filename = randomFilename(ext);
+    const baseUrl = supabaseConfig.url.replace(/\/$/, '');
+    const uploadEndpoint = `${baseUrl}/storage/v1/object/${supabaseConfig.bucket}/${filename}`;
+
+    const headers: Record<string, string> = {
+      apikey: supabaseConfig.publishableKey,
+      'Content-Type': mimeType,
+      'x-upsert': 'false',
+    };
+    if (supabaseConfig.publishableKey.startsWith('eyJ')) {
+      headers.Authorization = `Bearer ${supabaseConfig.publishableKey}`;
+    }
+
+    const response = await fetch(uploadEndpoint, {
+      method: 'POST',
+      headers,
+      body: blob,
+    });
+
+    if (!response.ok) {
+      let detail = 'Could not upload image to storage.';
+      try {
+        const errBody = (await response.json()) as {message?: string; error?: string};
+        if (errBody.message) detail = errBody.message;
+        else if (errBody.error) detail = errBody.error;
+      } catch {
+        // ignore json parse error
+      }
+      throw new Error(detail);
+    }
+
+    return `${baseUrl}/storage/v1/object/public/${supabaseConfig.bucket}/${filename}`;
+  }
+
   const response = await fetch('/api/uploads', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -43,6 +110,11 @@ export async function uploadDataUrl(dataUrl: string): Promise<string> {
   });
 
   if (!response.ok) {
+    if (response.status === 404 || response.status === 405) {
+      throw new Error(
+        'Direct file upload needs the Node server (e.g. Render). On GitHub Pages, use the URL button to attach an https:// image link.',
+      );
+    }
     let message = 'Image upload failed.';
     try {
       const data = (await response.json()) as {error?: string};
