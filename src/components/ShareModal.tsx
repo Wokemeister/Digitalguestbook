@@ -33,13 +33,17 @@ export function ShareModal({open, entry, wall, stats, onClose}: ShareModalProps)
   if (!open) return null;
 
   const basePageUrl = `${window.location.origin}${window.location.pathname}`;
+  const isCustomWall = wall.slug !== 'postscript';
+  const wallParam = isCustomWall ? `wall=${encodeURIComponent(wall.slug)}` : '';
+  const wallUrl = wallParam ? `${basePageUrl}?${wallParam}` : basePageUrl;
+
   const shareUrl = entry
-    ? `${basePageUrl}?note=${encodeURIComponent(entry.id)}`
-    : basePageUrl;
+    ? `${basePageUrl}?${wallParam ? `${wallParam}&` : ''}note=${encodeURIComponent(entry.id)}`
+    : wallUrl;
 
   const shareText = entry
-    ? `"${entry.message.slice(0, 140)}${entry.message.length > 140 ? '...' : ''}" — ${entry.authorName} on Postscript`
-    : 'Leave a note, photo, or ink sketch in my Postscript guestbook — no login needed:';
+    ? `"${entry.message.slice(0, 140)}${entry.message.length > 140 ? '...' : ''}" — ${entry.authorName} on ${wall.title}`
+    : `Leave a note, photo, or ink sketch on ${wall.title} — no login needed:`;
 
   const fullCaption = `${shareText}\n${shareUrl}`;
 

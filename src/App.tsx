@@ -1,5 +1,6 @@
 import {useEffect, useMemo, useState} from 'react';
-import {Check, Copy, Search, Share2} from 'lucide-react';
+import {ArrowRight, Check, Copy, Search, Share2} from 'lucide-react';
+import {CreateWallModal} from './components/CreateWallModal.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import {LightboxModal} from './components/LightboxModal.tsx';
 import {NoteCard} from './components/NoteCard.tsx';
@@ -9,7 +10,9 @@ import {
   createGuestEntry,
   DEFAULT_WALL_SLUG,
   ensureFlagshipWall,
+  fetchWall,
   getLikedEntryIds,
+  normalizeSlug,
   saveLikedEntryIds,
   subscribeWallEntries,
   toggleEntryLike,
@@ -17,37 +20,87 @@ import {
 import type {CreateEntryInput, FilterTab, GuestEntry, Wall} from './types.ts';
 import {resolveAssetUrl} from './utils/imageTools.ts';
 
-function readHighlightedNoteId(): string | null {
+function readUrlParams(): {wallSlug: string; noteId: string | null} {
   const params = new URLSearchParams(window.location.search);
-  return params.get('note');
+  const rawWall = params.get('wall');
+  const rawNote = params.get('note');
+  return {
+    wallSlug: rawWall ? normalizeSlug(rawWall) || DEFAULT_WALL_SLUG : DEFAULT_WALL_SLUG,
+    noteId: rawNote,
+  };
 }
 
 function PostscriptApp() {
-  const highlightedNoteId = useMemo(() => readHighlightedNoteId(), []);
+  const initial = useMemo(() => readUrlParams(), []);
+  const [activeSlug, setActiveSlug] = useState<string>(initial.wallSlug);
+  const [highlightedNoteId, setHighlightedNoteId] = useState<string | null>(initial.noteId);
 
   const [wall, setWall] = useState<Wall | null>(null);
   const [entries, setEntries] = useState<GuestEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [wallNotFound, setWallNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
 
+  const [createModalOpen, setCreateModalOpen] = useState(false);
   const [lightboxEntry, setLightboxEntry] = useState<GuestEntry | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTargetEntry, setShareTargetEntry] = useState<GuestEntry | null>(null);
   const [likedIds, setLikedIds] = useState<Set<string>>(() => getLikedEntryIds());
 
   useEffect(() => {
+    const onPopState = () => {
+      const next = readUrlParams();
+      setActiveSlug(next.wallSlug);
+      setHighlightedNoteId(next.noteId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateToWall = (slug: string, noteId: string | null = null) => {
+    const clean = normalizeSlug(slug) || DEFAULT_WALL_SLUG;
+    const url = new URL(window.location.href);
+    if (clean === DEFAULT_WALL_SLUG) {
+      url.searchParams.delete('wall');
+    } else {
+      url.searchParams.set('wall', clean);
+    }
+    if (noteId) {
+      url.searchParams.set('note', noteId);
+    } else {
+      url.searchParams.delete('note');
+    }
+    window.history.pushState({}, '', url.toString());
+    setActiveSlug(clean);
+    setHighlightedNoteId(noteId);
+    setWallNotFound(false);
+    setLoadError(null);
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  };
+
+  useEffect(() => {
     let cancelled = false;
-    async function initGuestbook() {
+    async function loadWall() {
       setLoading(true);
+      setWallNotFound(false);
       setLoadError(null);
       try {
-        const flagship = await ensureFlagshipWall();
-        if (!cancelled) {
-          setWall(flagship);
+        let loadedWall: Wall | null = null;
+        if (activeSlug === DEFAULT_WALL_SLUG) {
+          loadedWall = await ensureFlagshipWall();
+        } else {
+          loadedWall = await fetchWall(activeSlug);
+        }
+        if (cancelled) return;
+        if (!loadedWall) {
+          setWall(null);
+          setWallNotFound(true);
+        } else {
+          setWall(loadedWall);
         }
       } catch (err) {
         if (!cancelled) {
@@ -61,16 +114,19 @@ function PostscriptApp() {
         }
       }
     }
-    void initGuestbook();
+    void loadWall();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeSlug]);
 
   useEffect(() => {
-    if (!wall) return;
+    if (!wall) {
+      setEntries([]);
+      return;
+    }
     const unsubscribe = subscribeWallEntries(
-      DEFAULT_WALL_SLUG,
+      wall.slug,
       (nextEntries) => {
         setEntries(nextEntries);
       },
@@ -90,10 +146,12 @@ function PostscriptApp() {
   }, [highlightedNoteId, entries]);
 
   const handleSubmitNote = async (input: CreateEntryInput) => {
-    await createGuestEntry(DEFAULT_WALL_SLUG, input);
+    if (!wall) return;
+    await createGuestEntry(wall.slug, input);
   };
 
   const handleToggleLike = (entry: GuestEntry) => {
+    if (!wall) return;
     const alreadyLiked = likedIds.has(entry.id);
     const delta: 1 | -1 = alreadyLiked ? -1 : 1;
 
@@ -119,14 +177,23 @@ function PostscriptApp() {
       );
     }
 
-    void toggleEntryLike(DEFAULT_WALL_SLUG, entry.id, delta);
+    void toggleEntryLike(wall.slug, entry.id, delta);
   };
 
-  const singleShareUrl = `${window.location.origin}${window.location.pathname}`;
+  const handleWallCreated = (createdWall: Wall) => {
+    setCreateModalOpen(false);
+    navigateToWall(createdWall.slug);
+  };
+
+  const isCustomWall = activeSlug !== DEFAULT_WALL_SLUG;
+  const basePageUrl = `${window.location.origin}${window.location.pathname}`;
+  const currentWallUrl = isCustomWall
+    ? `${basePageUrl}?wall=${encodeURIComponent(activeSlug)}`
+    : basePageUrl;
 
   const handleCopyLink = async () => {
     try {
-      await navigator.clipboard.writeText(singleShareUrl);
+      await navigator.clipboard.writeText(currentWallUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
@@ -195,6 +262,10 @@ function PostscriptApp() {
         <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-8">
           <a
             href="./"
+            onClick={(e) => {
+              e.preventDefault();
+              navigateToWall(DEFAULT_WALL_SLUG);
+            }}
             className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
             Postscript
@@ -228,10 +299,10 @@ function PostscriptApp() {
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={focusComposer}
+              onClick={() => setCreateModalOpen(true)}
               className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#111113] hover:bg-zinc-200 transition-colors whitespace-nowrap shrink-0"
             >
-              Sign Guestbook
+              Create Your Own
             </button>
           </div>
         </div>
@@ -248,26 +319,62 @@ function PostscriptApp() {
               <div className="h-64 rounded-2xl bg-white/10 animate-pulse" />
             </div>
           </div>
-        ) : (
+        ) : wallNotFound ? (
+          <section className="max-w-2xl mx-auto px-4 sm:px-8 py-24 text-center space-y-6">
+            <p className="text-xs font-mono text-zinc-400">?wall={activeSlug}</p>
+            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white [text-wrap:balance]">
+              This guestbook hasn&apos;t been claimed yet
+            </h1>
+            <p className="text-base leading-relaxed text-zinc-300">
+              Anyone can create a free personal guestbook here with zero login or API key. Claim
+              this link now and share it on X, Facebook, or Instagram.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(true)}
+                className="px-5 py-2.5 text-sm font-semibold bg-[#E63E21] text-white rounded-xl hover:bg-[#cf3419] transition-colors whitespace-nowrap shrink-0"
+              >
+                Claim This Guestbook
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToWall(DEFAULT_WALL_SLUG)}
+                className="px-5 py-2.5 text-sm font-medium rounded-xl border border-white/20 text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+              >
+                Back to Main Guestbook
+              </button>
+            </div>
+          </section>
+        ) : wall ? (
           <>
-            {/* Hero Split: Single-URL Guestbook Intro + Instant Sign Composer */}
+            {/* Hero Split: Guestbook Intro + Instant Sign Composer */}
             <section className="max-w-7xl mx-auto px-4 sm:px-8 pt-10 pb-10 lg:pt-14 lg:pb-12">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
                 <div className="lg:col-span-7 flex flex-col justify-between gap-8 py-2">
                   <div className="space-y-5">
                     <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-zinc-300 tracking-wide">
-                      <span>Open Digital Guestbook</span>
+                      <span>
+                        {isCustomWall ? `Hosted by ${wall.hostName}` : 'Open Digital Guestbook'}
+                      </span>
+                      {isCustomWall && wall.hostHandle && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{wall.hostHandle}</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>No Login Required</span>
                     </div>
 
                     <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-bold tracking-tight leading-[1.06] text-white [text-wrap:balance]">
-                      Leave your mark on the pinboard.
+                      {isCustomWall ? wall.title : 'Leave your mark on the pinboard.'}
                     </h1>
 
                     <p className="text-base sm:text-lg leading-relaxed max-w-xl text-zinc-200">
-                      Drop a quick note, upload a photo, or draw a doodle right below. Share this
-                      guestbook across X, Facebook, Instagram, Threads, Bluesky, and more.
+                      {isCustomWall
+                        ? wall.prompt
+                        : 'Drop a quick note, upload a photo, or create your own personal guestbook in one click. Share across X, Facebook, Instagram, Threads, and more.'}
                     </p>
                   </div>
 
@@ -293,12 +400,21 @@ function PostscriptApp() {
                       )}
                       <span>{copiedLink ? 'Link Copied' : 'Copy Link'}</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setCreateModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2.5 text-sm font-medium text-zinc-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Create your own</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
                 <div className="lg:col-span-5">
                   <NoteComposer
-                    wallTitle="the Guestbook"
+                    wallTitle={isCustomWall ? wall.title : 'the Guestbook'}
                     isStudioTheme={true}
                     onSubmitNote={handleSubmitNote}
                   />
@@ -384,36 +500,35 @@ function PostscriptApp() {
                   </h3>
                   <p className="text-sm max-w-md mx-auto text-zinc-300">
                     {entries.length === 0
-                      ? 'Write a quick hello, upload a photo, or draw a sketch in the form above.'
+                      ? 'Write a quick hello, attach an image, or draw a sketch in the form above.'
                       : 'Try clearing your search filter or switching back to All Notes.'}
                   </p>
                 </div>
               ) : (
                 <div className="columns-1 md:columns-2 lg:columns-3 gap-6">
-                  {wall &&
-                    filteredEntries.map((entry) => (
-                      <NoteCard
-                        key={entry.id}
-                        entry={entry}
-                        wall={wall}
-                        liked={likedIds.has(entry.id)}
-                        highlighted={highlightedNoteId === entry.id}
-                        isStudioTheme={true}
-                        onToggleLike={handleToggleLike}
-                        onOpenLightbox={setLightboxEntry}
-                        onOpenShare={openShareDialog}
-                      />
-                    ))}
+                  {filteredEntries.map((entry) => (
+                    <NoteCard
+                      key={entry.id}
+                      entry={entry}
+                      wall={wall}
+                      liked={likedIds.has(entry.id)}
+                      highlighted={highlightedNoteId === entry.id}
+                      isStudioTheme={true}
+                      onToggleLike={handleToggleLike}
+                      onOpenLightbox={setLightboxEntry}
+                      onOpenShare={openShareDialog}
+                    />
+                  ))}
                 </div>
               )}
             </section>
           </>
-        )}
+        ) : null}
       </main>
 
       <footer className="relative z-10 border-t border-white/10 bg-[#070B13]/75 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-zinc-300">
-          <div>Postscript · Open digital guestbook with zero login required.</div>
+          <div>Postscript · Open digital guestbooks with zero login required.</div>
           <div className="flex items-center gap-6 font-medium text-white">
             <button
               type="button"
@@ -421,6 +536,13 @@ function PostscriptApp() {
               className="hover:underline underline-offset-4 whitespace-nowrap"
             >
               Sign Guestbook
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="hover:underline underline-offset-4 whitespace-nowrap"
+            >
+              Create Your Own
             </button>
             <button
               type="button"
@@ -432,6 +554,13 @@ function PostscriptApp() {
           </div>
         </div>
       </footer>
+
+      <CreateWallModal
+        open={createModalOpen}
+        initialSlug={wallNotFound ? activeSlug : ''}
+        onClose={() => setCreateModalOpen(false)}
+        onCreated={handleWallCreated}
+      />
 
       {wall && (
         <>

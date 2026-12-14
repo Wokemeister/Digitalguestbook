@@ -77,7 +77,11 @@ export function NoteComposer({
       setShowSketchPad(false);
       setShowLinkInput(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save sketch.');
+      setError(
+        err instanceof Error
+          ? `${err.message} (Tip: on static hosts, use URL instead.)`
+          : 'Could not save sketch.',
+      );
     } finally {
       setUploadingMedia(false);
     }

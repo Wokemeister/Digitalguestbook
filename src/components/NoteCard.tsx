@@ -44,7 +44,10 @@ export function NoteCard({
   const [copiedNote, setCopiedNote] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  const noteUrl = `${window.location.origin}${window.location.pathname}?note=${encodeURIComponent(entry.id)}`;
+  const isCustomWall = wall.slug !== 'postscript';
+  const noteUrl = `${window.location.origin}${window.location.pathname}?${
+    isCustomWall ? `wall=${encodeURIComponent(wall.slug)}&` : ''
+  }note=${encodeURIComponent(entry.id)}`;
 
   const formattedDate = new Intl.DateTimeFormat('en-US', {
     month: 'short',

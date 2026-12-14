@@ -315,7 +315,9 @@ export async function renderSocialCardBlob(
 
     ctx.fillStyle = '#6B6B73';
     ctx.font = '400 18px "JetBrains Mono", monospace';
-    ctx.fillText(window.location.origin.replace(/^https?:\/\//, '').slice(0, 62), innerX, height - pad - 38);
+    const wallSuffix = wall.slug !== 'postscript' ? `?wall=${wall.slug}` : '';
+    const displayUrl = `${window.location.host}${window.location.pathname}${wallSuffix}`;
+    ctx.fillText(displayUrl.slice(0, 62), innerX, height - pad - 38);
   }
 
   return new Promise((resolve, reject) => {
